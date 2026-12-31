@@ -1,0 +1,91 @@
+name: Preview branch
+
+# Every branch except main gets its own copy of the site at
+# https://www.pax.no1.ir/branch/<name>/, where feat/new-page becomes feat-new-page.
+# The copy is removed when a pull request from the branch is merged into main, or the branch is deleted.
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+    branches: [main]
+    types: [closed]
+  delete:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.event_name == 'push' && github.ref_name || github.head_ref || github.event.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'push' ||
+      github.event.ref_type == 'branch' ||
+      (github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'push'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+
+      - name: Update preview over SFTP
+        env:
+          SSH_KEY: ${{ secrets.PAX_SSH_KEY }}
+          KNOWN_HOSTS: ${{ vars.PAX_KNOWN_HOSTS }}
+          HOST: ${{ vars.PAX_HOST }}
+          PORT: ${{ vars.PAX_PORT || '22' }}
+          REMOTE_USER: pax
+          REMOTE_DIR: /pax/www/branch
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.event_name == 'push' && github.ref_name || github.head_ref || github.event.ref }}
+        run: |
+          for name in SSH_KEY KNOWN_HOSTS HOST; do
+            if [ -z "${!name}" ]; then
+              echo "::error::${name} is empty. Set the PAX_SSH_KEY secret and the PAX_KNOWN_HOSTS and PAX_HOST variables."
+              exit 1
+            fi
+          done
+
+          # Only a-z, 0-9 and "-" may reach the server path.
+          slug="$(printf '%s' "$BRANCH" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//')"
+          if [ -z "$slug" ]; then
+            echo "::error::The branch name has no letters or digits to build a folder name from."
+            exit 1
+          fi
+
+          if [ "$EVENT" != push ]; then
+            command="rm -r -f $REMOTE_DIR/$slug"
+          else
+            # Keep previews out of search results.
+            find . -name '*.html' -exec sed -i 's#<head>#<head>\n\t<meta name="robots" content="noindex">#' {} +
+            command="mkdir -p -f $REMOTE_DIR/$slug
+          mirror --reverse --delete --no-perms --verbose --exclude '^\.' --exclude '^README\.md$' . $REMOTE_DIR/$slug"
+          fi
+
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          (umask 077; printf '%s\n' "$SSH_KEY" > "$dir/key")
+          printf '%s\n' "$KNOWN_HOSTS" > "$dir/known_hosts"
+
+          lftp <<LFTP
+          set cmd:fail-exit yes
+          set net:max-retries 3
+          set net:timeout 30
+          set xfer:use-temp-file yes
+          set sftp:connect-program "ssh -a -x -i $dir/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts"
+          open -u $REMOTE_USER, -p $PORT sftp://$HOST
+          $command
+          LFTP
+
+          if [ "$EVENT" = push ]; then
+            echo "Preview: https://$HOST/branch/$slug/" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

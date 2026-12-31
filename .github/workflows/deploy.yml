@@ -28,7 +28,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
 
       # The server user is limited to SFTP inside /var/www/no1.ir, which it sees as "/".
-      # Files that are no longer in the repository are deleted from the server, except .well-known.
+      # Files that are no longer in the repository are deleted from the server, except hidden files and the branch previews in /branch.
       - name: Upload over SFTP
         env:
           SSH_KEY: ${{ secrets.PAX_SSH_KEY }}
@@ -57,5 +57,5 @@ jobs:
           set xfer:use-temp-file yes
           set sftp:connect-program "ssh -a -x -i $dir/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts"
           open -u $REMOTE_USER, -p $PORT sftp://$HOST
-          mirror --reverse --delete --no-perms --verbose --exclude '^\.' --exclude '^README\.md$' . $REMOTE_DIR
+          mirror --reverse --delete --no-perms --verbose --exclude '^\.' --exclude '^branch/' --exclude '^README\.md$' . $REMOTE_DIR
           LFTP
